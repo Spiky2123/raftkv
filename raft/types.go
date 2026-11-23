@@ -1,6 +1,8 @@
 package raft
 
-import "encoding/gob"
+import (
+	"encoding/gob"
+)
 
 type RequestVoteArgs struct {
 	Term         int // The candidate's term

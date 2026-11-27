@@ -10,8 +10,6 @@ import (
 	"raftkv/storage"
 )
 
-// makeKVCluster stands up n raft nodes on a labnet network, each wrapped in a
-// Server, and starts them. It returns the servers and a cleanup func.
 func makeKVCluster(t *testing.T, n int) []*Server {
 	t.Helper()
 	net := labnet.NewNetwork(1)
@@ -40,14 +38,12 @@ func makeKVCluster(t *testing.T, n int) []*Server {
 	return servers
 }
 
-// leaderPut tries Put on each server until one accepts it as leader, retrying
-// for a few seconds while an election settles. Returns the accepting server.
 func leaderPut(t *testing.T, servers []*Server, key, val string) *Server {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, s := range servers {
-			if _, ok := s.Put(key, val); ok {
+			if _, ok := s.Put(1, 1, key, val); ok {
 				return s
 			}
 		}
@@ -62,7 +58,7 @@ func TestPutGetSingleCommand(t *testing.T) {
 
 	leader := leaderPut(t, servers, "x", "1")
 
-	val, ok := leader.Get("x")
+	val, ok := leader.Get(1, 2, "x")
 	if !ok {
 		t.Fatal("Get on the leader was rejected")
 	}
@@ -79,7 +75,7 @@ func TestApply(t *testing.T) {
 		Key:      "x",
 		Val:      "1",
 		ClientId: 0,
-		Seq:      0,
+		Seq:      1,
 	}
 	result := kv.apply(putOp)
 	if result != "" {
@@ -91,7 +87,41 @@ func TestApply(t *testing.T) {
 		Key:      "x",
 		Val:      "_",
 		ClientId: 0,
-		Seq:      0,
+		Seq:      2,
+	}
+	result = kv.apply(getOp)
+	if result != "1" {
+		t.Fatalf("expected get to return 1, got %v instead", result)
+	}
+}
+
+func TestDedup(t *testing.T) {
+	kv := New()
+
+	putOp := Op{
+		OpType:   OpPut,
+		Key:      "x",
+		Val:      "1",
+		ClientId: 0,
+		Seq:      1,
+	}
+	result := kv.apply(putOp)
+	if result != "" {
+		t.Fatal("expected Op \"Put\" to return \"\"")
+	}
+
+	putOp.Val = "2"
+	result = kv.apply(putOp)
+	if result != "" {
+		t.Fatal("expected Op \"Put\" to return \"\"")
+	}
+
+	getOp := Op{
+		OpType:   OpGet,
+		Key:      "x",
+		Val:      "_",
+		ClientId: 0,
+		Seq:      2,
 	}
 	result = kv.apply(getOp)
 	if result != "1" {

@@ -20,7 +20,8 @@ type Op struct {
 }
 
 type KV struct {
-	data map[string]string
+	data     map[string]string
+	lastSeen map[int64]int64
 }
 
 type Server struct {
@@ -78,36 +79,43 @@ func (s *Server) propose(op Op) (string, bool) {
 	return result, true
 }
 
-func (s *Server) Put(key, val string) (string, bool) {
+func (s *Server) Put(clientId, seq int64, key, val string) (string, bool) {
 	op := Op{
 		OpType:   OpPut,
 		Key:      key,
 		Val:      val,
-		ClientId: 0,
-		Seq:      0,
+		ClientId: clientId,
+		Seq:      seq,
 	}
 	return s.propose(op)
 }
 
-func (s *Server) Get(key string) (string, bool) {
+func (s *Server) Get(clientId, seq int64, key string) (string, bool) {
 	op := Op{
 		OpType:   OpGet,
 		Key:      key,
 		Val:      "",
-		ClientId: 0,
-		Seq:      0,
+		ClientId: clientId,
+		Seq:      seq,
 	}
 	return s.propose(op)
 }
 
 func New() *KV {
-	return &KV{data: make(map[string]string)}
+	return &KV{
+		data:     make(map[string]string),
+		lastSeen: make(map[int64]int64),
+	}
 }
 
 func (k *KV) apply(op Op) string {
 	switch op.OpType {
 	case OpPut:
+		if op.Seq <= k.lastSeen[op.ClientId] {
+			return ""
+		}
 		k.data[op.Key] = op.Val
+		k.lastSeen[op.ClientId] = op.Seq
 		return ""
 	case OpGet:
 		return k.data[op.Key]

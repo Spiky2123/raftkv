@@ -1,7 +1,9 @@
 package kv
 
 import (
+	"fmt"
 	"math/rand"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,8 @@ import (
 type kvCluster struct {
 	t       *testing.T
 	net     *labnet.Network
+	peers   []int
+	stores  []*storage.Memory
 	nodes   []*raft.Raft
 	servers []*Server
 	n       int
@@ -27,9 +31,11 @@ func makeKVCluster(t *testing.T, n int) *kvCluster {
 	}
 	servers := make([]*Server, n)
 	nodes := make([]*raft.Raft, n)
+	stores := make([]*storage.Memory, n)
 	for i := 0; i < n; i++ {
 		rng := rand.New(rand.NewSource(int64(i)))
-		rf := raft.New(i, peers, net.Endpoint(i), storage.NewMemory(), rng)
+		stores[i] = storage.NewMemory()
+		rf := raft.New(i, peers, net.Endpoint(i), stores[i], rng)
 		net.Register(i, rf.Handle)
 		nodes[i] = rf
 		servers[i] = NewServer(rf)
@@ -37,7 +43,7 @@ func makeKVCluster(t *testing.T, n int) *kvCluster {
 	for _, rf := range nodes {
 		rf.Start()
 	}
-	c := &kvCluster{t: t, net: net, nodes: nodes, servers: servers, n: n}
+	c := &kvCluster{t: t, net: net, peers: peers, stores: stores, nodes: nodes, servers: servers, n: n}
 	t.Cleanup(c.shutdown)
 	return c
 }
@@ -53,6 +59,15 @@ func (c *kvCluster) kill(i int) {
 	c.nodes[i].Kill()
 	c.servers[i].Kill()
 	c.net.Unregister(i)
+}
+
+func (c *kvCluster) restart(i int) {
+	rng := rand.New(rand.NewSource(int64(i)))
+	rf := raft.New(i, c.peers, c.net.Endpoint(i), c.stores[i], rng)
+	c.net.Register(i, rf.Handle)
+	c.nodes[i] = rf
+	c.servers[i] = NewServer(rf)
+	rf.Start()
 }
 
 func (c *kvCluster) findLeader() int {
@@ -117,6 +132,85 @@ func TestClerkSurvivesLeaderKill(t *testing.T) {
 	ck.Put("y", "9")
 	if got := ck.Get("y"); got != "9" {
 		t.Fatalf("after kill: Get(y) = %q, want 9", got)
+	}
+}
+
+func TestConcurrentClientsIndependentKeys(t *testing.T) {
+	c := makeKVCluster(t, 3)
+
+	const clients = 5
+	const writes = 10
+	var wg sync.WaitGroup
+	for ci := 0; ci < clients; ci++ {
+		wg.Add(1)
+		go func(ci int) {
+			defer wg.Done()
+			ck := MakeClerk(c.servers, int64(ci+1))
+			key := fmt.Sprintf("k%d", ci)
+			for w := 0; w < writes; w++ {
+				ck.Put(key, fmt.Sprintf("%d", w))
+			}
+		}(ci)
+	}
+	wg.Wait()
+
+	reader := MakeClerk(c.servers, 1000)
+	for ci := 0; ci < clients; ci++ {
+		key := fmt.Sprintf("k%d", ci)
+		want := fmt.Sprintf("%d", writes-1)
+		if got := reader.Get(key); got != want {
+			t.Fatalf("key %s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestNoLostOrDoubledUpdates(t *testing.T) {
+	c := makeKVCluster(t, 3)
+
+	const clients = 4
+	const writes = 15
+	var wg sync.WaitGroup
+	for ci := 0; ci < clients; ci++ {
+		wg.Add(1)
+		go func(ci int) {
+			defer wg.Done()
+			ck := MakeClerk(c.servers, int64(ci+1))
+			key := fmt.Sprintf("k%d", ci)
+			for w := 0; w < writes; w++ {
+				ck.Put(key, fmt.Sprintf("%d", w+1))
+			}
+		}(ci)
+	}
+	wg.Wait()
+
+	reader := MakeClerk(c.servers, 2000)
+	for ci := 0; ci < clients; ci++ {
+		key := fmt.Sprintf("k%d", ci)
+		want := fmt.Sprintf("%d", writes)
+		if got := reader.Get(key); got != want {
+			t.Fatalf("key %s final count = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestDurabilityAcrossRestart(t *testing.T) {
+	c := makeKVCluster(t, 3)
+	ck := MakeClerk(c.servers, 1)
+
+	ck.Put("a", "1")
+	ck.Put("b", "2")
+
+	leader := c.findLeader()
+	c.kill(leader)
+	ck.Put("c", "3")
+	c.restart(leader)
+
+	time.Sleep(500 * time.Millisecond)
+
+	for _, kv := range [][2]string{{"a", "1"}, {"b", "2"}, {"c", "3"}} {
+		if got := ck.Get(kv[0]); got != kv[1] {
+			t.Fatalf("after restart: Get(%s) = %q, want %q", kv[0], got, kv[1])
+		}
 	}
 }
 

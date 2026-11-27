@@ -4,7 +4,14 @@ import (
 	"encoding/gob"
 	"raftkv/raft"
 	"sync"
+	"time"
 )
+
+type applyResult struct {
+	clientID int64
+	seq      int64
+	value    string
+}
 
 const (
 	OpGet = "Get"
@@ -25,11 +32,12 @@ type KV struct {
 }
 
 type Server struct {
-	mu      sync.Mutex
-	rf      *raft.Raft
-	kv      *KV
-	done    chan struct{}
-	waiters map[int]chan string
+	mu       sync.Mutex
+	rf       *raft.Raft
+	kv       *KV
+	done     chan struct{}
+	waiters  map[int]chan applyResult
+	killOnce sync.Once
 }
 
 func NewServer(rf *raft.Raft) *Server {
@@ -37,14 +45,14 @@ func NewServer(rf *raft.Raft) *Server {
 		rf:      rf,
 		kv:      New(),
 		done:    make(chan struct{}),
-		waiters: make(map[int]chan string),
+		waiters: make(map[int]chan applyResult),
 	}
 	go s.applyLoop()
 	return s
 }
 
 func (s *Server) Kill() {
-	close(s.done)
+	s.killOnce.Do(func() { close(s.done) })
 }
 
 func (s *Server) applyLoop() {
@@ -58,7 +66,7 @@ func (s *Server) applyLoop() {
 			delete(s.waiters, msg.Index)
 			s.mu.Unlock()
 			if ok {
-				val <- result
+				val <- applyResult{op.ClientId, op.Seq, result}
 			}
 		case <-s.done:
 			return
@@ -72,11 +80,21 @@ func (s *Server) propose(op Op) (string, bool) {
 		return "not leader", false
 	}
 	s.mu.Lock()
-	ch := make(chan string, 1)
+	ch := make(chan applyResult, 1)
 	s.waiters[index] = ch
 	s.mu.Unlock()
-	result := <-ch
-	return result, true
+	select {
+	case res := <-ch:
+		if res.clientID == op.ClientId && res.seq == op.Seq {
+			return res.value, true
+		}
+		return "", false
+	case <-time.After(500 * time.Millisecond):
+		s.mu.Lock()
+		delete(s.waiters, index)
+		s.mu.Unlock()
+		return "", false
+	}
 }
 
 func (s *Server) Put(clientId, seq int64, key, val string) (string, bool) {

@@ -10,7 +10,15 @@ import (
 	"raftkv/storage"
 )
 
-func makeKVCluster(t *testing.T, n int) []*Server {
+type kvCluster struct {
+	t       *testing.T
+	net     *labnet.Network
+	nodes   []*raft.Raft
+	servers []*Server
+	n       int
+}
+
+func makeKVCluster(t *testing.T, n int) *kvCluster {
 	t.Helper()
 	net := labnet.NewNetwork(1)
 	peers := make([]int, n)
@@ -29,13 +37,37 @@ func makeKVCluster(t *testing.T, n int) []*Server {
 	for _, rf := range nodes {
 		rf.Start()
 	}
-	t.Cleanup(func() {
-		for i := range servers {
-			servers[i].Kill()
-			nodes[i].Kill()
+	c := &kvCluster{t: t, net: net, nodes: nodes, servers: servers, n: n}
+	t.Cleanup(c.shutdown)
+	return c
+}
+
+func (c *kvCluster) shutdown() {
+	for i := range c.servers {
+		c.servers[i].Kill()
+		c.nodes[i].Kill()
+	}
+}
+
+func (c *kvCluster) kill(i int) {
+	c.nodes[i].Kill()
+	c.servers[i].Kill()
+	c.net.Unregister(i)
+}
+
+func (c *kvCluster) findLeader() int {
+	c.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for i, rf := range c.nodes {
+			if _, isLeader := rf.GetState(); isLeader {
+				return i
+			}
 		}
-	})
-	return servers
+		time.Sleep(50 * time.Millisecond)
+	}
+	c.t.Fatal("no leader elected")
+	return -1
 }
 
 func leaderPut(t *testing.T, servers []*Server, key, val string) *Server {
@@ -54,9 +86,9 @@ func leaderPut(t *testing.T, servers []*Server, key, val string) *Server {
 }
 
 func TestPutGetSingleCommand(t *testing.T) {
-	servers := makeKVCluster(t, 3)
+	c := makeKVCluster(t, 3)
 
-	leader := leaderPut(t, servers, "x", "1")
+	leader := leaderPut(t, c.servers, "x", "1")
 
 	val, ok := leader.Get(1, 2, "x")
 	if !ok {
@@ -64,6 +96,27 @@ func TestPutGetSingleCommand(t *testing.T) {
 	}
 	if val != "1" {
 		t.Fatalf("expected Get(\"x\") == \"1\", got %q", val)
+	}
+}
+
+func TestClerkSurvivesLeaderKill(t *testing.T) {
+	c := makeKVCluster(t, 3)
+	ck := MakeClerk(c.servers, 1)
+
+	ck.Put("x", "1")
+	if got := ck.Get("x"); got != "1" {
+		t.Fatalf("before kill: Get(x) = %q, want 1", got)
+	}
+
+	c.kill(c.findLeader())
+
+	ck.Put("x", "2")
+	if got := ck.Get("x"); got != "2" {
+		t.Fatalf("after kill: Get(x) = %q, want 2", got)
+	}
+	ck.Put("y", "9")
+	if got := ck.Get("y"); got != "9" {
+		t.Fatalf("after kill: Get(y) = %q, want 9", got)
 	}
 }
 

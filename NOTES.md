@@ -55,3 +55,21 @@ The main workflow for this project: write a test that only passes once the inten
 **Bugs I hit** - A restarted node reused the same `nodes[i]` slot that its old drain goroutine was still reading, a data race the detector caught; the fix was to have each drain goroutine capture its own node instead of re-reading the shared slice. Adding the conflict fields also broke the duplicate-reply test, which had been sending a failure reply with no conflict info, a reply a real follower can no longer produce.
 
 **Churn test** - The week's "done when": commands are submitted while one node at a time is crashed and restarted, and no committed index may ever hold two different commands across nodes. It converges with every node applying the same final command.
+
+## Week 5 Notes
+
+**The KV service sits on top of Raft** - Raft replicates opaque commands and knows nothing about keys and values. The KV server wraps a Raft node: a request becomes an `Op`, goes in through `Submit`, and is only acted on once it comes back out the apply channel as committed. A single apply goroutine drains the channel, so every replica applies the same ops in the same order. The state machine is just a `map[string]string`.
+
+**Waiting for your own command** - A request submits its `Op`, gets the log index Raft assigned it, and blocks until that index is applied. The apply goroutine and the request are different goroutines, joined by a per-index channel (buffered size 1, so the applier can always send and move on even if the waiter left). The lock is never held while sending or receiving on it.
+
+**An index is not an identity** - If a leader submits at index `i` but loses leadership before `i` commits, a different command can land there instead. So the apply result carries the applied command's `(ClientID, Seq)`, and the waiter compares it against what it submitted; on a mismatch it returns "not leader" and the client retries. The wait also has a timeout, so a command that never commits doesn't block the request forever.
+
+**Commit, then crash before replying** - The case the client design is built around. A leader commits `Put(x, 1)` to a majority, then crashes before replying. A timeout tells the client nothing: it can't tell "committed, reply lost" from "never committed," so it must retry. But a retry is a fresh log entry, and Raft will commit it too, so the command could apply twice. Raft gives at-least-once; the client wants exactly-once, and dedup closes the gap.
+
+**Dedup: ClientID + Seq** - Each client has a stable `ClientID` and a `Seq` that increments once per operation and is reused across retries, so an op and all its retries share one stamp. The state machine keeps the highest `Seq` applied per client and skips any op not greater than it. One number per client is enough because a client sends one op at a time, so its sequence numbers arrive in order. Sequence numbers start at 1, so a stored 0 means "nothing seen yet." The table lives in the state machine and is updated on the apply path, so it stays identical on every node (and week 6 snapshots will have to include it).
+
+**The client finds the leader by trying** - It holds no knowledge of who the leader is: it bumps `Seq` once, then tries servers in turn, reusing that `Seq` on every attempt, and remembers whichever one accepts as a hint. `Seq` is bumped once per operation, outside the retry loop, not once per attempt; otherwise a retried command would look new to the dedup table and apply twice.
+
+**Bugs I hit** - A `Put` reused a hardcoded `Seq` of 1, so the second `Put` from the same server looked like a duplicate and was dropped; the caller has to supply `ClientID`/`Seq`. With sequences starting at 0 the `Seq <= lastSeen` check skipped the first op, which is why they start at 1. `Server.Kill` did a bare `close` and panicked on a double kill; a `sync.Once` fixed it.
+
+**Tests** - Apply and dedup in isolation (the dedup test was confirmed to fail, reporting the doubled value, before the guard was added), a put-then-get through a three-node cluster (a lone node doesn't self-elect), a clerk that survives the leader being killed mid-stream, concurrent clients on independent keys, concurrent clients whose per-key write counts must come out exactly right, and durability across a leader kill and restart. Full linearizability checking with recorded histories is week 7.

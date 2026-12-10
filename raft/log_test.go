@@ -164,3 +164,70 @@ func TestLogSliceEmpty(t *testing.T) {
 		t.Fatal("expected invalid slice to have length 0")
 	}
 }
+
+func TestLogCompact(t *testing.T) {
+	l := newLog()
+	l.Append(LogEntry{Term: 1})
+	l.Append(LogEntry{Term: 1})
+	l.Append(LogEntry{Term: 2})
+	l.Append(LogEntry{Term: 2})
+
+	l.compact(2, 1)
+
+	if l.LastIndex() != 4 {
+		t.Fatalf("expected last index to stay 4, was %v", l.LastIndex())
+	}
+
+	if l.TermAt(2) != 1 {
+		t.Fatalf("expected term at snapshot index 2 to be 1, was %v", l.TermAt(2))
+	}
+
+	if l.TermAt(1) != -1 {
+		t.Fatalf("expected term at discarded index 1 to be -1, was %v", l.TermAt(1))
+	}
+
+	if l.TermAt(3) != 2 {
+		t.Fatalf("expected term at index 3 to be 2, was %v", l.TermAt(3))
+	}
+	if l.TermAt(4) != 2 {
+		t.Fatalf("expected term at index 4 to be 2, was %v", l.TermAt(4))
+	}
+
+	newIdx := l.Append(LogEntry{Term: 3})
+	if newIdx != 5 {
+		t.Fatalf("expected append after compaction to return index 5, got %v", newIdx)
+	}
+	if l.TermAt(5) != 3 {
+		t.Fatalf("expected term at index 5 to be 3, was %v", l.TermAt(5))
+	}
+
+	s := l.Slice(4)
+	if len(s) != 2 || s[0].Term != 2 || s[1].Term != 3 {
+		t.Fatalf("expected Slice(4) to be [term2, term3], got %v", s)
+	}
+}
+
+func TestLogCompactTwice(t *testing.T) {
+	l := newLog()
+	for i := 1; i <= 6; i++ {
+		l.Append(LogEntry{Term: i})
+	}
+	l.compact(2, 2)
+	l.compact(4, 4)
+
+	if l.LastIndex() != 6 {
+		t.Fatalf("expected last index 6, got %v", l.LastIndex())
+	}
+	if l.TermAt(4) != 4 {
+		t.Fatalf("expected snapshot term at index 4 to be 4, got %v", l.TermAt(4))
+	}
+	if l.TermAt(5) != 5 {
+		t.Fatalf("expected term at index 5 to be 5, got %v", l.TermAt(5))
+	}
+	if l.TermAt(6) != 6 {
+		t.Fatalf("expected term at index 6 to be 6, got %v", l.TermAt(6))
+	}
+	if l.TermAt(3) != -1 {
+		t.Fatalf("expected discarded index 3 to be -1, got %v", l.TermAt(3))
+	}
+}

@@ -5,23 +5,41 @@ import (
 	"encoding/gob"
 )
 
-// caller must hold r.mu
-func (r *Raft) persist() error {
+func (r *Raft) encodeState() ([]byte, error) {
 	buf := bytes.Buffer{}
 	encoder := gob.NewEncoder(&buf)
 	err := encoder.Encode(r.currentTerm)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	err = encoder.Encode(r.votedFor)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	err = r.log.encode(encoder)
 	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// caller must hold r.mu
+func (r *Raft) persist() error {
+	buf, err := r.encodeState()
+	if err != nil {
 		return err
 	}
-	r.storage.SaveState(buf.Bytes())
+	r.storage.SaveState(buf)
+	return nil
+}
+
+// caller must hold r.mu
+func (r *Raft) persistWithSnapshotLocked() error {
+	buf, err := r.encodeState()
+	if err != nil {
+		return err
+	}
+	r.storage.SaveStateAndSnapshot(buf, r.snapshot)
 	return nil
 }
 
@@ -43,5 +61,8 @@ func (r *Raft) readPersist() error {
 	if err != nil {
 		return err
 	}
+	r.snapshot = r.storage.LoadSnapshot()
+	r.lastApplied = r.log.lastIncludedIndex
+	r.commitIndex = r.log.lastIncludedIndex
 	return nil
 }

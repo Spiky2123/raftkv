@@ -23,6 +23,7 @@ type Raft struct {
 	dead             bool
 	currentTerm      int
 	log              *Log
+	snapshot         []byte
 	votedFor         int
 	electionDeadline time.Time
 	peers            []int

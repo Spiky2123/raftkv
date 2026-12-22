@@ -21,12 +21,12 @@ func (r *Raft) persist() error {
 	if err != nil {
 		return err
 	}
-	r.storage.Save(buf.Bytes())
+	r.storage.SaveState(buf.Bytes())
 	return nil
 }
 
 func (r *Raft) readPersist() error {
-	data := r.storage.Load()
+	data := r.storage.LoadState()
 	if len(data) == 0 {
 		return nil
 	}

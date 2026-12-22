@@ -1,6 +1,8 @@
 package raft
 
 type Storage interface {
-	Save(data []byte)
-	Load() []byte
+	SaveState(state []byte)
+	SaveStateAndSnapshot(state, snapshot []byte)
+	LoadState() []byte
+	LoadSnapshot() []byte
 }

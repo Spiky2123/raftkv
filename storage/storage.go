@@ -3,26 +3,44 @@ package storage
 import "sync"
 
 type Memory struct {
-	mu   sync.Mutex
-	data []byte
+	mu       sync.Mutex
+	state    []byte
+	snapshot []byte
 }
 
 func NewMemory() *Memory {
-	mem := Memory{data: make([]byte, 0)}
+	mem := Memory{state: make([]byte, 0)}
 	return &mem
 }
 
-func (m *Memory) Save(data []byte) {
+func (m *Memory) SaveState(state []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.data = make([]byte, len(data))
-	copy(m.data, data)
+	m.state = make([]byte, len(state))
+	copy(m.state, state)
 }
 
-func (m *Memory) Load() []byte {
+func (m *Memory) SaveStateAndSnapshot(state, snapshot []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cp := make([]byte, len(m.data))
-	copy(cp, m.data)
+	m.state = make([]byte, len(state))
+	copy(m.state, state)
+	m.snapshot = make([]byte, len(snapshot))
+	copy(m.snapshot, snapshot)
+}
+
+func (m *Memory) LoadState() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := make([]byte, len(m.state))
+	copy(cp, m.state)
+	return cp
+}
+
+func (m *Memory) LoadSnapshot() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := make([]byte, len(m.snapshot))
+	copy(cp, m.snapshot)
 	return cp
 }

@@ -24,6 +24,7 @@ type Raft struct {
 	currentTerm      int
 	log              *Log
 	snapshot         []byte
+	pendingSnapshot  *ApplyMsg
 	votedFor         int
 	electionDeadline time.Time
 	peers            []int
@@ -145,6 +146,8 @@ func (r *Raft) Handle(method string, args any) any {
 		}
 
 		return reply
+	case "InstallSnapshot":
+		return r.InstallSnapshot(args.(InstallSnapshotArgs))
 	}
 	return nil
 }
@@ -203,8 +206,22 @@ func (r *Raft) applier() {
 			r.mu.Unlock()
 			return
 		}
+		var snap *ApplyMsg
+		if r.pendingSnapshot != nil {
+			snap = r.pendingSnapshot
+			r.pendingSnapshot = nil
+		}
 		msgs := r.collectApplyLocked()
 		r.mu.Unlock()
+
+		if snap != nil {
+			select {
+			case r.applyCh <- *snap:
+			case <-r.done:
+				return
+			}
+		}
+
 		for _, m := range msgs {
 			select {
 			case r.applyCh <- m:
@@ -227,6 +244,7 @@ func (r *Raft) collectApplyLocked() []ApplyMsg {
 	for i := range result {
 		result[i].Command = slice[i].Command
 		result[i].Index = r.lastApplied + 1 + i
+		result[i].CommandValid = true
 	}
 	if r.lastApplied < r.commitIndex {
 		r.lastApplied = r.commitIndex

@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"raftkv/storage"
 	"testing"
+	"time"
 )
 
 func TestSnapshotTruncatesAndPersists(t *testing.T) {
@@ -58,5 +59,65 @@ func TestSnapshotTruncatesAndPersists(t *testing.T) {
 	}
 	if r2.log.LastIndex() != 5 {
 		t.Fatalf("restored last index=%d, want 5", r2.log.LastIndex())
+	}
+}
+
+func TestInstallSnapshotOnFollower(t *testing.T) {
+	store := storage.NewMemory()
+	r := New(1, []int{0, 1, 2}, nil, store, rand.New(rand.NewSource(2)))
+	r.Start()
+	defer r.Kill()
+
+	r.mu.Lock()
+	r.currentTerm = 1
+	r.log.Append(LogEntry{Term: 1, Command: 1})
+	r.log.Append(LogEntry{Term: 1, Command: 2})
+	r.mu.Unlock()
+
+	data := []byte{1, 2, 3, 4}
+	args := InstallSnapshotArgs{
+		Term:              2,
+		LeaderID:          0,
+		LastIncludedIndex: 5,
+		LastIncludedTerm:  2,
+		Data:              data,
+	}
+	reply := r.Handle("InstallSnapshot", args).(InstallSnapshotReply)
+
+	if reply.Term != 2 {
+		t.Fatalf("reply.Term = %d, want 2", reply.Term)
+	}
+
+	select {
+	case msg := <-r.ApplyCh():
+		if !msg.SnapshotValid {
+			t.Fatalf("expected a snapshot ApplyMsg, got %+v", msg)
+		}
+		if msg.SnapshotIndex != 5 || msg.SnapshotTerm != 2 {
+			t.Fatalf("snapshot msg index=%d term=%d, want 5/2", msg.SnapshotIndex, msg.SnapshotTerm)
+		}
+		if !bytes.Equal(msg.Snapshot, data) {
+			t.Fatalf("snapshot msg data=%v, want %v", msg.Snapshot, data)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("no snapshot ApplyMsg delivered within 1s")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.log.lastIncludedIndex != 5 || r.log.lastIncludedTerm != 2 {
+		t.Fatalf("log offset = %d/%d, want 5/2", r.log.lastIncludedIndex, r.log.lastIncludedTerm)
+	}
+	if r.log.LastIndex() != 5 {
+		t.Fatalf("LastIndex = %d, want 5 (whole log discarded)", r.log.LastIndex())
+	}
+	if r.commitIndex != 5 || r.lastApplied != 5 {
+		t.Fatalf("commitIndex=%d lastApplied=%d, want both 5", r.commitIndex, r.lastApplied)
+	}
+	if !bytes.Equal(r.snapshot, data) {
+		t.Fatalf("stored snapshot=%v, want %v", r.snapshot, data)
+	}
+	if r.currentTerm != 2 {
+		t.Fatalf("currentTerm=%d, want 2", r.currentTerm)
 	}
 }

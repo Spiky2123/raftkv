@@ -59,14 +59,18 @@ func (s *Server) applyLoop() {
 	for {
 		select {
 		case msg := <-s.rf.ApplyCh():
-			op := msg.Command.(Op)
-			result := s.kv.apply(op)
-			s.mu.Lock()
-			val, ok := s.waiters[msg.Index]
-			delete(s.waiters, msg.Index)
-			s.mu.Unlock()
-			if ok {
-				val <- applyResult{op.ClientId, op.Seq, result}
+			if msg.CommandValid {
+				op := msg.Command.(Op)
+				result := s.kv.apply(op)
+				s.mu.Lock()
+				val, ok := s.waiters[msg.Index]
+				delete(s.waiters, msg.Index)
+				s.mu.Unlock()
+				if ok {
+					val <- applyResult{op.ClientId, op.Seq, result}
+				}
+			} else if msg.SnapshotValid {
+
 			}
 		case <-s.done:
 			return

@@ -33,12 +33,30 @@ type AppendEntriesReply struct {
 }
 
 type ApplyMsg struct {
-	Index   int
-	Command any
+	CommandValid bool
+	Command      any
+	Index        int
+
+	SnapshotValid bool
+	Snapshot      []byte
+	SnapshotIndex int
+	SnapshotTerm  int
+}
+
+type InstallSnapshotArgs struct {
+	Term              int
+	LeaderID          int
+	LastIncludedIndex int
+	LastIncludedTerm  int
+	Data              []byte
+}
+type InstallSnapshotReply struct {
+	Term int
 }
 
 func init() {
 	gob.Register(RequestVoteArgs{})
 	gob.Register(AppendEntriesArgs{})
 	gob.Register(LogEntry{})
+	gob.Register(InstallSnapshotArgs{})
 }

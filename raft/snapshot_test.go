@@ -121,3 +121,35 @@ func TestInstallSnapshotOnFollower(t *testing.T) {
 		t.Fatalf("currentTerm=%d, want 2", r.currentTerm)
 	}
 }
+
+func TestLeaderSendsInstallSnapshot(t *testing.T) {
+	c := makeCluster(t, 3)
+	c.start()
+	leader := c.checkOneLeader(t)
+
+	follower := (leader + 1) % 3
+	c.disconnect(follower)
+
+	for i := 0; i < 5; i++ {
+		c.one(t, 100+i, 2)
+	}
+	for i := 0; i < 3; i++ {
+		if c.connected[i] {
+			c.nodes[i].Snapshot(5, []byte{byte(i), 9, 9})
+		}
+	}
+
+	c.one(t, 200, 2)
+	c.one(t, 201, 2)
+
+	c.reconnect(follower)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if n, _ := c.nCommitted(7); n >= 3 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("follower %d never caught up via InstallSnapshot", follower)
+}

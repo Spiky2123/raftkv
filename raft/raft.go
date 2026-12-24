@@ -322,6 +322,22 @@ func (r *Raft) handleAppendEntriesReplyLocked(peer int, args AppendEntriesArgs, 
 }
 
 // caller must hold r.mu
+func (r *Raft) handleInstallSnapshotReplyLocked(peer int, args InstallSnapshotArgs, reply InstallSnapshotReply) {
+	if reply.Term > r.currentTerm {
+		r.becomeFollowerLocked(reply.Term)
+		return
+	}
+	if r.state != leader || r.currentTerm != args.Term {
+		return
+	}
+	if r.matchIndex[peer] < args.LastIncludedIndex {
+		r.matchIndex[peer] = args.LastIncludedIndex
+		r.nextIndex[peer] = args.LastIncludedIndex + 1
+		r.advanceCommitIndexLocked()
+	}
+}
+
+// caller must hold r.mu
 func (r *Raft) resetElectionTimerLocked() {
 	timeout := 150*time.Millisecond +
 		time.Duration(r.rng.Int63n(150))*time.Millisecond
@@ -354,6 +370,24 @@ func (r *Raft) leaderLoop(term int) {
 
 		for _, v := range r.peers {
 			if v == r.id {
+				continue
+			}
+			if r.log.lastIncludedIndex > 0 && r.nextIndex[v] <= r.log.lastIncludedIndex {
+				snapArgs := InstallSnapshotArgs{
+					Term:              r.currentTerm,
+					LeaderID:          r.id,
+					LastIncludedIndex: r.log.lastIncludedIndex,
+					LastIncludedTerm:  r.log.lastIncludedTerm,
+					Data:              r.snapshot,
+				}
+				go func(peer int, args InstallSnapshotArgs) {
+					var reply InstallSnapshotReply
+					if r.transport.Call(peer, "InstallSnapshot", args, &reply) {
+						r.mu.Lock()
+						r.handleInstallSnapshotReplyLocked(peer, args, reply)
+						r.mu.Unlock()
+					}
+				}(v, snapArgs)
 				continue
 			}
 			args := r.buildAppendEntriesLocked(v)
